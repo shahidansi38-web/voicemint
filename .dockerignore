@@ -6,3 +6,5 @@ frontend/dist
 
 .runtime-backups
 .provider-config.json*
+
+.speech-config.json*

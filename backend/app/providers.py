@@ -57,7 +57,7 @@ async def stream_one(provider, messages):
     if provider.key:
         headers["Authorization"] = "Bearer " + provider.key
     payload = {"model":provider.model, "messages":messages, "stream":True,
-               "temperature":0.35, "max_tokens":160}
+               "temperature":0.35, "max_tokens":512}
     if provider.name == "gemini":
         payload["reasoning_effort"] = "low"
     emitted = 0
@@ -85,7 +85,9 @@ async def stream_one(provider, messages):
                         token = token[:1400-emitted]
                         emitted += len(token)
                         yield token
-                    if choice.get("finish_reason") in {"stop","length"}:
+                    if choice.get("finish_reason") == "length":
+                        raise RuntimeError("Provider response reached token limit")
+                    if choice.get("finish_reason") == "stop":
                         completed = True
                         break
                     if emitted >= 1400:

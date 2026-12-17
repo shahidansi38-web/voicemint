@@ -33,21 +33,34 @@ def post(path, body, mime="application/json"):
     with request(path, body, mime) as response:
         return response.read()
 
-def speak(text):
+def speak(text, streaming=False):
     start = time.monotonic()
-    data = post("/api/speak", {"voice":"warm", "text":text})
+    if streaming:
+        with request("/api/speak-stream", {"voice":"warm","text":text}) as response:
+            first = response.read(4800)
+            ready = time.monotonic()
+            if not first: raise RuntimeError("Empty PCM stream")
+            pcm = first + response.read()
+        out = io.BytesIO()
+        with wave.open(out,"wb") as audio:
+            audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(24000); audio.writeframes(pcm)
+        data = out.getvalue()
+    else:
+        data = post("/api/speak", {"voice":"warm", "text":text})
+        ready = time.monotonic()
     with wave.open(io.BytesIO(data)) as audio:
         if audio.getnframes() < 1000 or audio.getframerate() != 24000 or audio.getnchannels() != 1:
             raise RuntimeError("Invalid synthesized WAV")
         duration = audio.getnframes() / audio.getframerate()
-    return data, time.monotonic()-start, duration, time.monotonic()
+    return data, time.monotonic()-start, duration, ready
 
 def check():
     health = json.loads(get("/api/health"))
     assert health["telephone_enabled"] is False, "Telephone must stay disabled"
     config = json.loads(get("/api/config"))
     assert config["providers"][0]["name"] == "gemini", "Gemini is not primary"
-    print("CONFIG:", config["providers"], flush=True)
+    print("CONFIG:", config["providers"], config.get("speech"), flush=True)
+    streaming = bool(config.get("speech",{}).get("streaming_tts"))
     html = get("/").decode()
     assert "VoiceMint" in html and b"registerProcessor" in get("/capture-worklet.js")
     scripts = re.findall(r'<script[^>]+src="([^"]+)"', html)
@@ -84,7 +97,7 @@ def check():
                         if not chunks:
                             print(f"FIRST SPEECH CHUNK: {time.monotonic()-model_started:.2f}s", flush=True)
                         chunks.append(event["text"])
-                        jobs.append(pool.submit(speak,event["text"]))
+                        jobs.append(pool.submit(speak,event["text"],streaming))
                     if event["event"] == "done":
                         ended = event["ended"]
                         print(f"LLM COMPLETE: {event['llm_ms']/1000:.2f}s", flush=True)
@@ -94,7 +107,7 @@ def check():
                 if i == 0:
                     latency = ready-started
                     latencies.append(latency)
-                    print(f"FIRST WAV READY after speech input: {latency:.2f}s", flush=True)
+                    print(f"FIRST AUDIO READY after speech input: {latency:.2f}s", flush=True)
                 print(f"TTS chunk {i+1}: {elapsed:.2f}s for {duration:.2f}s of audio", flush=True)
         reply = " ".join(chunks)
         print("ALEX:", reply, flush=True)
@@ -106,7 +119,7 @@ def check():
     assert goodbye
     speak(goodbye)
     print("PASS: explicit opt-out produced spoken goodbye without provider inference", flush=True)
-    print(f"PASS: two synthetic audio-to-audio turns; median first WAV readiness {statistics.median(latencies):.2f}s", flush=True)
+    print(f"PASS: two synthetic audio-to-audio turns; median first audio readiness {statistics.median(latencies):.2f}s", flush=True)
     print("Still required: real browser microphone, playback, barge-in and resource check.", flush=True)
 
 if __name__ == "__main__":

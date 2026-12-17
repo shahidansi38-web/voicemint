@@ -13,10 +13,10 @@ import json
 from urllib.parse import urlparse
 import os
 import time
-from . import agent, speech, providers
+from . import agent, speech, providers, cloud_speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.3.1")
+app = FastAPI(title="VoiceMint AI Lab", version="0.4.0")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
@@ -57,7 +57,7 @@ class Speak(BaseModel):
 def health():
     return {"status": "running", "version": app.version, "mode": "browser_lab",
             "telephone_enabled": False, "llm_model": providers.configured()[0].model,
-            "speech_models": {"stt": os.getenv("WHISPER_MODEL", "small.en"), "tts": "Kokoro-82M"},
+            "speech_models": cloud_speech.public_config(),
             "note": "Process health only; run the model smoke test before accepting the deployment."}
 
 @app.get("/api/readiness")
@@ -85,7 +85,7 @@ def config():
     routes = providers.public_config()
     return {"markets": agent.MARKETS, "voices": list(agent.VOICES), "opening": agent.OPENING,
             "external_inference": any(p["external"] for p in routes),
-            "model": routes[0]["model"], "providers": routes}
+            "model": routes[0]["model"], "providers": routes, "speech": cloud_speech.public_config()}
 
 @app.post("/api/turn")
 def turn(body: Turn):
@@ -136,20 +136,38 @@ async def transcribe(request: Request):
     if not chunks:
         raise HTTPException(400, "No audio")
     try:
-        result = await run_in_threadpool(speech.transcribe, bytes(chunks))
+        engine = cloud_speech.configured()
+        if engine:
+            result = await run_in_threadpool(cloud_speech.transcribe, engine, bytes(chunks))
+        else:
+            result = await run_in_threadpool(speech.transcribe, bytes(chunks))
     except Exception:
-        log.exception("Speech recognition failed")
-        raise HTTPException(503, "Speech recognition unavailable. Check model installation and audio format.")
+        log.warning("Speech recognition failed")
+        raise HTTPException(503, "Speech recognition unavailable. Check speech provider and audio format.")
     return {"text": result}
 
 @app.post("/api/speak")
 def speak(body: Speak):
     try:
-        result = speech.synthesize(body.text, body.voice)
+        engine = cloud_speech.configured()
+        result = cloud_speech.synthesize(engine, body.text, body.voice) if engine else speech.synthesize(body.text, body.voice)
     except Exception:
-        log.exception("Speech synthesis failed")
-        raise HTTPException(503, "Speech synthesis unavailable. Check Kokoro model installation.")
+        log.warning("Speech synthesis failed")
+        raise HTTPException(503, "Speech synthesis unavailable. Check configured speech provider.")
     return Response(result, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+@app.post("/api/speak-stream")
+async def speak_stream(body: Speak):
+    engine = cloud_speech.configured()
+    if not engine:
+        raise HTTPException(409, "Streaming cloud speech is not configured")
+    try:
+        audio = await cloud_speech.open_stream(engine,body.text,body.voice)
+    except Exception:
+        log.warning("Cloud speech stream unavailable")
+        raise HTTPException(503,"Streaming speech unavailable")
+    return StreamingResponse(audio,media_type="application/octet-stream",
+                             headers={"X-Audio-Rate":"24000","X-Accel-Buffering":"no"})
 
 # Intentionally no dialer, contact imports, third-party calls, or recording storage.
 static = Path(os.getenv("STATIC_DIR", "/app/frontend/dist"))
