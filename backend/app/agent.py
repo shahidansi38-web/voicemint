@@ -13,6 +13,7 @@ MARKETS = {
 }
 VOICES = {"warm": "af_heart", "executive": "am_michael", "british": "bf_emma"}
 OPENING = ("Hi, I’m Alex, ANSI Technologies’ AI assistant. May I ask about your ERP?")
+INDIA_OPENING = "Hi, I’m Ananya, an AI business development assistant from ANSI Technologies. May I ask about your ERP?"
 STOP = ("Understood. I will stop this conversation. Thank you for your time.")
 SYSTEM = """You are Alex, a transparent AI business-development assistant for ANSI Technologies.
 This is an authorized browser-based practice conversation, not a live telephone call.
@@ -83,7 +84,10 @@ async def stream_reply(market: str, history: list[dict], message: str):
     if is_stop(message):
         yield STOP
         return
-    messages = [{"role": "system", "content": SYSTEM + "\n" + MARKETS[market]},
+    policy = SYSTEM.replace("You are Alex,", "You are Ananya,") if market == "IN" else SYSTEM
+    if market == "IN":
+        policy += "\nUse clear Indian business English. If the prospect uses Hindi or Hinglish, respond naturally in English or concise Hinglish. Do not imply you are a human employee."
+    messages = [{"role": "system", "content": policy + "\n" + MARKETS[market]},
                 *history[-12:], {"role": "user", "content": message}]
     async for token in providers.stream_routed(messages):
         yield token

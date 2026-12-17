@@ -13,3 +13,5 @@ frontend/dist/
 /.provider-config.json*
 
 /.speech-config.json*
+
+/.sarvam-config.json*

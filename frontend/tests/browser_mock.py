@@ -32,7 +32,7 @@ with sync_playwright() as p:
     def api(route):
         path=route.request.url.split("/api/")[1]
         if path=="config":
-            route.fulfill(json={"opening":"Hello, I am Alex, an AI assistant.","model":"gpt-4o-mini","external_inference":True,
+            route.fulfill(json={"opening":"Hello, I am Alex, an AI assistant.","model":"gpt-4o-mini","external_inference":True,"voices":["warm","executive","british"],
                                 "speech":{"engine":"deepgram","external_audio":True,"streaming_tts":True}})
         elif path=="speak-stream":
             state["speech"]+=1
@@ -50,7 +50,7 @@ with sync_playwright() as p:
         else: route.fulfill(status=404)
     page.route("**/api/**",api)
     page.goto(url)
-    expect(page.get_by_text("Microphone audio and generated speech text",exact=False)).to_be_visible()
+    expect(page.get_by_text("Microphone audio is sent to Deepgram",exact=False)).to_be_visible()
     page.get_by_role("checkbox").check()
     page.get_by_role("button",name="Start conversation").click()
     expect(page.locator(".status")).to_have_text("Speaking",timeout=10000)

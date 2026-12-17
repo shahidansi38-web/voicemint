@@ -13,10 +13,10 @@ import json
 from urllib.parse import urlparse
 import os
 import time
-from . import agent, speech, providers, cloud_speech
+from . import agent, speech, providers, cloud_speech, sarvam_speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.4.4")
+app = FastAPI(title="VoiceMint AI Lab", version="0.5.0")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
@@ -38,7 +38,7 @@ async def protect_lab(request: Request, call_next):
 
 MAX_AUDIO = 8 * 1024 * 1024
 Market = Literal["IN", "US", "AE"]
-Voice = Literal["warm", "executive", "british"]
+Voice = Literal["warm", "executive", "british", "indian"]
 
 class Message(BaseModel):
     role: Literal["user", "assistant"]
@@ -57,7 +57,7 @@ class Speak(BaseModel):
 def health():
     return {"status": "running", "version": app.version, "mode": "browser_lab",
             "telephone_enabled": False, "llm_model": providers.configured()[0].model,
-            "speech_models": cloud_speech.public_config(),
+            "speech_models": {**cloud_speech.public_config(), "indian_voice": sarvam_speech.public_config()},
             "note": "Process health only; run the model smoke test before accepting the deployment."}
 
 @app.get("/api/readiness")
@@ -83,7 +83,10 @@ def readiness():
 @app.get("/api/config")
 def config():
     routes = providers.public_config()
-    return {"markets": agent.MARKETS, "voices": list(agent.VOICES), "opening": agent.OPENING,
+    return {"markets": agent.MARKETS, "voices": list(agent.VOICES) + (["indian"] if sarvam_speech.configured() else []), "opening": agent.OPENING,
+            "market_openings": {"IN":agent.INDIA_OPENING,"US":agent.OPENING,"AE":agent.OPENING},
+            "market_agents": {"IN":"Ananya","US":"Alex","AE":"Alex"},
+            "indian_voice": sarvam_speech.public_config(),
             "external_inference": any(p["external"] for p in routes),
             "model": routes[0]["model"], "providers": routes, "speech": cloud_speech.public_config()}
 
@@ -148,6 +151,15 @@ async def transcribe(request: Request):
 
 @app.post("/api/speak")
 def speak(body: Speak):
+    if body.voice == "indian":
+        indian = sarvam_speech.configured()
+        if not indian: raise HTTPException(409,"Indian voice not configured")
+        try:
+            result = sarvam_speech.synthesize(indian, body.text)
+        except Exception as exc:
+            log.warning("Sarvam speech unavailable: status=%s reason=%s",cloud_speech.error_status(exc),type(exc).__name__)
+            raise HTTPException(503,"Indian voice unavailable")
+        return Response(result,media_type="audio/wav")
     try:
         engine = cloud_speech.configured()
         result = cloud_speech.synthesize(engine, body.text, body.voice) if engine else speech.synthesize(body.text, body.voice)
@@ -158,6 +170,15 @@ def speak(body: Speak):
 
 @app.post("/api/speak-stream")
 async def speak_stream(body: Speak):
+    if body.voice == "indian":
+        indian = sarvam_speech.configured()
+        if not indian: raise HTTPException(409,"Indian voice not configured")
+        try:
+            audio = await sarvam_speech.open_stream(indian,body.text)
+        except Exception as exc:
+            log.warning("Sarvam stream unavailable: status=%s reason=%s",cloud_speech.error_status(exc),type(exc).__name__)
+            raise HTTPException(503,"Indian voice unavailable")
+        return StreamingResponse(audio,media_type="application/octet-stream",headers={"X-Audio-Rate":"24000","X-Accel-Buffering":"no"})
     engine = cloud_speech.configured()
     if not engine:
         raise HTTPException(409, "Streaming cloud speech is not configured")
