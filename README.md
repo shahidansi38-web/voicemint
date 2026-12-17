@@ -1,32 +1,34 @@
 # VoiceMint AI — ANSI Technologies
-Version 0.1.0 | Internal voice laboratory
+Version 0.2.0 | Authenticated voice laboratory
 
-A self-hosted, browser-based AI business development prototype. No ElevenLabs, Vapi, Retell or hosted voice-agent subscription required. No outbound telephone capability exists in this release.
+Self-hosted browser voice agent using React, Python/FastAPI, Faster-Whisper, local Ollama and Kokoro. No commercial AI voice-agent subscription and no outbound telephony capability.
 
-## Run on an isolated Docker host
+## Isolated Linux VPS pilot
 
-Requires Docker Compose, internet access to download dependencies and models, and sufficient resources. Start with 8–16 GB RAM for CPU experimentation; actual performance must be benchmarked. Do not deploy on an already resource-constrained production server.
-
-```bash
-docker compose up -d --build
-docker compose exec ollama ollama pull qwen2.5:3b
-docker compose logs -f lab
-```
-
-Open http://localhost:8000 on the same machine. For a dedicated remote server, use an authenticated SSH tunnel (substitute your server account/host):
+Requires Docker Compose v2, Python 3, internet access for downloads and adequate resources. On a shared VPS the deployment script refuses to proceed if less than 10 GB RAM is currently available, 20 GB Docker storage free, or fewer than 4 CPU cores. These are conservative thresholds, not measured production sizing. The two services each have 4 GB RAM and 2 CPU limits; they do not restart automatically. Run only if the host has adequate reserve for existing production services.
 
 ```bash
-ssh -L 8000:127.0.0.1:8000 user@your-server
+git clone https://github.com/shahidansi38-web/voicemint.git
+cd voicemint
+bash scripts/deploy-pilot.sh
 ```
 
-Then open http://localhost:8000 in your local browser. Microphone permissions require localhost or HTTPS. The first speech request downloads model weights; it can take several minutes. The health endpoint reports process availability, not model readiness.
+The script creates random credentials in a private .env file if missing, builds isolated containers, pulls the configured local language model and runs an actual audio/model smoke test. First downloads may take minutes. If the smoke test fails, the deployment is not accepted.
+
+From your own computer use an authenticated SSH tunnel:
+
+```bash
+ssh -N -L 18080:127.0.0.1:18080 user@your-server
+```
+
+Open http://localhost:18080 and authenticate using LAB_USERNAME and LAB_PASSWORD from the server's .env. Do not share credentials. Port 18080 is bound only to loopback. Do not expose this lab through a public reverse proxy. Microphone permissions require localhost or HTTPS. On the server, stop the pilot without deleting models using `docker compose -p voicemint stop` from the repository. No other Docker projects are touched.
 
 ## Test the lab
-Select India, US or UAE and an English voice profile. Agree to microphone processing and start. Hear the AI introduction, record a response (up to 30 seconds) or type one. The backend transcribes with Faster-Whisper, sends dialogue to local Ollama, and synthesizes WAV speech with Kokoro. Use Interrupt audio or Record response to stop playback. Click End session to clear the active session. This is push-to-talk, not full duplex. No audio is persisted by the application; temporary transcription input is deleted. The transcript remains in browser memory until reset/reload. Ollama and speech model servers are local in the compose configuration.
+Select India, US or UAE and an English voice profile. Agree to microphone processing. Hear the introduction, record a response (up to 30 seconds) or type one. The backend transcribes, calls the local LLM, and synthesizes WAV speech. Interrupt audio or record to stop playback. This is push-to-talk, not full duplex. Audio is not persisted by the application; temporary transcription input is deleted. The transcript remains in browser memory until reset/reload.
 
-Models are configurable and the LLM uses an OpenAI-compatible endpoint. American and British English voices are provided; Indian-English voice quality is a future evaluation, not claimed here.
+American and British English voice profiles are provided; Indian-English voice quality requires further evaluation. Models may be configured. The health endpoint reports process availability. Authenticated /api/readiness reports model listing/load flags but does not guarantee inference. The smoke script performs synthesis, transcription, local LLM and opt-out tests and prints actual latency.
 
-## Local API tests
+## Local tests
 
 ```bash
 cd backend
@@ -34,7 +36,7 @@ python -m pip install fastapi uvicorn httpx
 python -m unittest discover -s tests -v
 ```
 
-These verify validation, opt-out behavior, routing and fail-closed dialing. Speech/model calls are mocked in tests; real model audio quality and latency need validation on a suitable host.
+API tests mock models. For real-model smoke after deployment: `docker compose -p voicemint exec -T lab python /app/smoke.py`.
 
-## Important boundaries
-This is a local development lab, **not production-ready**. It has no authentication, PostgreSQL persistence, SIP dialing, lead import, CRM, real meeting scheduling, or automatic call execution. Keep the service bound to loopback or access via authenticated SSH. Do not expose directly to the public Internet. No live call is possible. No claim of legal authorization is made. See docs/roadmap.md for release gates.
+## Boundaries
+Internal operator pilot only. Basic authentication over localhost/SSH tunnel, not a public production authorization system. PostgreSQL persistence, streaming full-duplex audio, compliant SIP dialing, lead imports, CRM and meeting scheduling remain development milestones. No real customer calls can be placed. See docs/roadmap.md.

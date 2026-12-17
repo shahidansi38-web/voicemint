@@ -1,4 +1,5 @@
 import unittest
+import os
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app.main import app
@@ -10,6 +11,23 @@ class LabTests(unittest.TestCase):
 
     def test_health_dialing_disabled(self):
         self.assertFalse(self.client.get("/api/health").json()["telephone_enabled"])
+
+    def test_basic_auth(self):
+        with patch.dict(os.environ, {"LAB_USERNAME":"operator","LAB_PASSWORD":"secret"}):
+            self.assertEqual(self.client.get("/api/config").status_code,401)
+            self.assertEqual(self.client.get("/api/config", auth=("operator","incorrect")).status_code,401)
+            self.assertEqual(self.client.get("/api/config", auth=("operator","secret")).status_code,200)
+            self.assertEqual(self.client.get("/api/health").status_code,200)
+
+    def test_malformed_auth(self):
+        with patch.dict(os.environ, {"LAB_USERNAME":"operator","LAB_PASSWORD":"secret"}):
+            self.assertEqual(self.client.get("/api/config", headers={"Authorization":"Basic !!!"}).status_code,401)
+
+    def test_readiness_explicitly_checks_model_listing(self):
+        with patch("app.main.speech.loaded_models",return_value={"whisper_loaded":False,"tts_loaded":False}), patch("httpx.Client.get", side_effect=RuntimeError()):
+            # Test via separate client request without intercepting TestClient.get.
+            result=self.client.request("GET","/api/readiness")
+        self.assertFalse(result.json()["llm_listed"])
 
     def test_markets(self):
         self.assertEqual(set(self.client.get("/api/config").json()["markets"]), {"IN","US","AE"})

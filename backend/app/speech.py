@@ -3,13 +3,15 @@ import io
 import os
 import threading
 import wave
-from pathlib import Path
 import tempfile
 from .agent import VOICES
 
 _lock = threading.RLock()
 _whisper = None
 _tts = {}
+
+def loaded_models():
+    return {"whisper_loaded": _whisper is not None, "tts_loaded": bool(_tts)}
 
 def transcribe(audio: bytes) -> str:
     global _whisper

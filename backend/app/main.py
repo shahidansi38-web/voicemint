@@ -5,13 +5,35 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+import base64
+import binascii
+import hmac
 import logging
 import os
 import time
 from . import agent, speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.1.0")
+app = FastAPI(title="VoiceMint AI Lab", version="0.2.0")
+@app.middleware("http")
+async def protect_lab(request: Request, call_next):
+    # Local developer mode may omit credentials; deployment requires both.
+    username = os.getenv("LAB_USERNAME", "")
+    password = os.getenv("LAB_PASSWORD", "")
+    if request.url.path != "/api/health" and (username or password):
+        expected = f"{username}:{password}".encode()
+        try:
+            scheme, value = request.headers.get("authorization", "").split(" ", 1)
+            credential = base64.b64decode(value, validate=True) if scheme.lower() == "basic" else b""
+        except (ValueError, binascii.Error):
+            credential = b""
+        if not username or not password or not hmac.compare_digest(credential, expected):
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="VoiceMint Lab"', "Cache-Control": "no-store"})
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 MAX_AUDIO = 8 * 1024 * 1024
 Market = Literal["IN", "US", "AE"]
 Voice = Literal["warm", "executive", "british"]
@@ -34,7 +56,26 @@ def health():
     return {"status": "running", "version": app.version, "mode": "browser_lab",
             "telephone_enabled": False, "llm_model": os.getenv("LLM_MODEL", "qwen2.5:3b"),
             "speech_models": {"stt": os.getenv("WHISPER_MODEL", "small.en"), "tts": "Kokoro-82M"},
-            "note": "Process health only; models load on first use."}
+            "note": "Process health only; run the model smoke test before accepting the deployment."}
+
+@app.get("/api/readiness")
+def readiness():
+    import httpx
+    base = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+    headers = {}
+    if os.getenv("LLM_API_KEY"):
+        headers["Authorization"] = "Bearer " + os.environ["LLM_API_KEY"]
+    try:
+        with httpx.Client(timeout=3) as client:
+            response = client.get(base + "/models", headers=headers)
+            response.raise_for_status()
+            names = {x["id"] for x in response.json()["data"]}
+        llm_ready = os.getenv("LLM_MODEL", "qwen2.5:3b") in names
+    except Exception:
+        llm_ready = False
+    loaded = speech.loaded_models()
+    return {"llm_listed": llm_ready, **loaded,
+            "note": "Model presence is not end-to-end validation; run smoke.py."}
 
 @app.get("/api/config")
 def config():

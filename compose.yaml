@@ -2,21 +2,35 @@ services:
   lab:
     build: .
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${VOICE_PORT:-18080}:8000"
     environment:
+      LAB_USERNAME: ${LAB_USERNAME:-voicemint}
+      LAB_PASSWORD: ${LAB_PASSWORD:?Set LAB_PASSWORD in .env}
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
       WHISPER_MODEL: ${WHISPER_MODEL:-small.en}
       WHISPER_DEVICE: cpu
       WHISPER_COMPUTE_TYPE: int8
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
     volumes:
       - speech_models:/models
     depends_on:
       - ollama
+    mem_limit: 4g
+    cpus: 2
+    restart: "no"
   ollama:
     image: ollama/ollama:latest
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: "2m"
     volumes:
       - llm_models:/root/.ollama
+    mem_limit: 4g
+    cpus: 2
+    restart: "no"
 volumes:
   speech_models:
   llm_models:
