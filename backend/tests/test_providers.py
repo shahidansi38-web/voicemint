@@ -19,16 +19,40 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             output=[x async for x in providers.stream_routed([],providers.from_config(CONFIG))]
         self.assertEqual(output,["Hello"])
 
-    async def test_no_fallback_after_output(self):
+    async def test_incomplete_reply_never_spoken(self):
         called=[]
         async def fake(p,messages):
             called.append(p.name)
-            yield "Partial"
-            raise RuntimeError("failure")
+            if p.name=="gemini":
+                yield "Partial"
+                raise RuntimeError("failure")
+            yield "Complete question?"
         with patch("app.providers.stream_one",fake):
-            with self.assertRaises(RuntimeError):
-                async for _ in providers.stream_routed([],providers.from_config(CONFIG)): pass
-        self.assertEqual(called,["gemini"])
+            output=[x async for x in providers.stream_routed([],providers.from_config(CONFIG))]
+        self.assertEqual(output,["Complete question?"])
+        self.assertEqual(called,["gemini","openrouter"])
+
+    async def test_deadline_cancels_slow_primary(self):
+        async def fake(p,messages):
+            if p.name=="gemini":
+                await asyncio.sleep(1)
+                yield "Too late"
+            else:
+                yield "Fallback question?"
+        with patch("app.providers.stream_one",fake),patch("app.providers.response_budget",return_value=0.02):
+            output=[x async for x in providers.stream_routed([],providers.from_config(CONFIG))]
+        self.assertEqual(output,["Fallback question?"])
+
+    async def test_partial_timeout_is_discarded(self):
+        async def fake(p,messages):
+            if p.name=="gemini":
+                yield "Partial"
+                await asyncio.sleep(1)
+            else:
+                yield "Fallback response."
+        with patch("app.providers.stream_one",fake),patch("app.providers.response_budget",return_value=0.02):
+            output=[x async for x in providers.stream_routed([],providers.from_config(CONFIG))]
+        self.assertEqual(output,["Fallback response."])
 
     async def test_primary(self):
         called=[]

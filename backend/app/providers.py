@@ -3,12 +3,13 @@ import asyncio
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 import httpx
 
-log = logging.getLogger("voicemint.providers")
+log = logging.getLogger("uvicorn.error")
 ENDPOINTS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "openrouter": "https://openrouter.ai/api/v1",
@@ -58,8 +59,9 @@ async def stream_one(provider, messages):
         headers["Authorization"] = "Bearer " + provider.key
     payload = {"model":provider.model, "messages":messages, "stream":True,
                "temperature":0.35, "max_tokens":512}
-    if provider.name == "gemini":
+    if provider.name == "gemini" and provider.model != "gemini-3.5-flash-lite":
         payload["reasoning_effort"] = "low"
+    # Flash-Lite defaults to minimal thinking. Let the model use that lower-latency default.
     emitted = 0
     completed = False
     async with asyncio.timeout(25 if provider.external else 45):
@@ -96,25 +98,41 @@ async def stream_one(provider, messages):
     if not emitted or not completed:
         raise RuntimeError("Provider returned no complete spoken response")
 
+def response_budget(provider, has_fallback):
+    # One short sentence is much cheaper than an unbounded wait for a spoken reply.
+    if not provider.external:
+        return 45.0
+    if provider.name == "gemini":
+        return 3.5 if has_fallback else 7.0
+    return 5.0
+
 async def stream_routed(messages, routes=None):
     routes = configured() if routes is None else routes
-    for p in routes:
-        sent = False
+    for index, p in enumerate(routes):
+        parts = []
+        started = time.monotonic()
+        budget = response_budget(p, index < len(routes)-1)
         stream = stream_one(p,messages)
         try:
-            async with asyncio.timeout(8 if p.external else 25):
-                first = await anext(stream)
-            sent = True
-            log.info("LLM provider selected: %s",p.name)
-            yield first
-            async for token in stream:
-                yield token
-            return
+            # The sales prompt requests one short sentence. Buffer this small reply
+            # until the provider confirms completion, so a failed partial response
+            # never gets spoken and fallback remains safe.
+            async with asyncio.timeout(budget):
+                async for token in stream:
+                    if not parts:
+                        log.info("VoiceMint LLM first token: provider=%s elapsed_ms=%d",p.name,round((time.monotonic()-started)*1000))
+                    parts.append(token)
+            answer = "".join(parts).strip()
+            if not answer:
+                raise RuntimeError("Empty model response")
         except Exception as exc:
-            # Never send a second provider the turn once text was emitted.
-            log.warning("LLM provider %s failed: %s (HTTP status: %s)", p.name, type(exc).__name__, getattr(getattr(exc, "response", None), "status_code", None))
-            if sent:
-                raise RuntimeError("Provider interrupted an active response") from None
+            log.warning("VoiceMint LLM failed: provider=%s elapsed_ms=%d reason=%s status=%s",
+                        p.name,round((time.monotonic()-started)*1000),type(exc).__name__,
+                        getattr(getattr(exc,"response",None),"status_code",None))
+            continue
         finally:
             await stream.aclose()
-    raise RuntimeError("No configured provider returned a response")
+        log.info("VoiceMint LLM selected: provider=%s elapsed_ms=%d",p.name,round((time.monotonic()-started)*1000))
+        yield answer
+        return
+    raise RuntimeError("No configured provider returned a complete response")
