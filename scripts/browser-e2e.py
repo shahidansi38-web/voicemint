@@ -58,7 +58,7 @@ def check():
     health = json.loads(get("/api/health"))
     assert health["telephone_enabled"] is False, "Telephone must stay disabled"
     config = json.loads(get("/api/config"))
-    assert config["providers"][0]["name"] == "gemini", "Gemini is not primary"
+    assert config["providers"][0]["name"] in ("openai","gemini"), "Approved primary LLM is not configured"
     print("CONFIG:", config["providers"], config.get("speech"), flush=True)
     streaming = bool(config.get("speech",{}).get("streaming_tts"))
     html = get("/").decode()

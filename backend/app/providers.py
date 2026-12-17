@@ -11,6 +11,7 @@ import httpx
 
 log = logging.getLogger("uvicorn.error")
 ENDPOINTS = {
+    "openai": "https://api.openai.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "openrouter": "https://openrouter.ai/api/v1",
 }
@@ -29,17 +30,19 @@ class Provider:
 def from_config(data):
     result = []
     entries = data["providers"]
-    if not isinstance(entries, list) or not entries or len(entries) > 2:
-        raise ValueError("Select one or two approved providers")
+    if not isinstance(entries, list) or not entries or len(entries) > 3:
+        raise ValueError("Select one to three approved providers")
     for e in entries:
         name, model, key = e["name"], e["model"], e["key"]
         if name not in ENDPOINTS or not isinstance(model,str) or not model.strip() or not isinstance(key,str) or not key.strip():
             raise ValueError("Invalid provider configuration")
+        if name == "openai" and model != "gpt-4o-mini":
+            raise ValueError("Only explicitly approved GPT-4o Mini is enabled")
         if name == "openrouter" and not (model == "openrouter/free" or model.endswith(":free")):
             raise ValueError("OpenRouter fallback must use a free model in this pilot")
         result.append(Provider(name, model.strip(), ENDPOINTS[name], key.strip()))
-    if [p.name for p in result] not in [["gemini"], ["gemini","openrouter"]]:
-        raise ValueError("Gemini must be primary; OpenRouter is optional fallback")
+    if [p.name for p in result] not in [["gemini"], ["gemini","openrouter"], ["openai"], ["openai","gemini"], ["openai","openrouter"], ["openai","gemini","openrouter"]]:
+        raise ValueError("Use approved provider priority: OpenAI, Gemini, OpenRouter")
     return result
 
 def configured():
@@ -59,6 +62,10 @@ async def stream_one(provider, messages):
         headers["Authorization"] = "Bearer " + provider.key
     payload = {"model":provider.model, "messages":messages, "stream":True,
                "temperature":0.35, "max_tokens":512}
+    if provider.name == "openai":
+        payload.pop("max_tokens")
+        payload["max_completion_tokens"] = 128
+        payload["store"] = False
     if provider.name == "gemini" and provider.model != "gemini-3.5-flash-lite":
         payload["reasoning_effort"] = "low"
     # Flash-Lite defaults to minimal thinking. Let the model use that lower-latency default.
@@ -102,6 +109,8 @@ def response_budget(provider, has_fallback):
     # One short sentence is much cheaper than an unbounded wait for a spoken reply.
     if not provider.external:
         return 45.0
+    if provider.name == "openai":
+        return 4.0 if has_fallback else 7.0
     if provider.name == "gemini":
         return 3.5 if has_fallback else 7.0
     return 5.0
