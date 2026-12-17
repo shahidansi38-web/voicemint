@@ -57,3 +57,7 @@ This keeps the existing project speech model volume and does not require Ollama 
 ## Upgrade existing pilot to v0.3
 
 If you already have a working lab container, pull the source and execute `bash scripts/upgrade-voice-lab.sh`. This updates only the existing VoiceMint lab container after building the frontend stage and backing up app/UI files. It does not recreate containers or pull additional language models. See [voice pilot validation](docs/voice-lab-v0.3.md). This is a browser-only incremental speech pilot. Latency and real-device microphone tests are not yet certified.
+
+### v0.3.1 — Gemini primary, optional OpenRouter free fallback
+
+For an existing running v0.3 lab, run `python3 scripts/configure-providers.py` interactively in the VPS terminal. It prompts privately for keys, tests both providers with synthetic messages before activation, and patches only the existing lab container with a rollback backup. No Ollama startup or Docker rebuild is needed. The host config is mode 0600 and ignored by Git/Docker. A container recreation requires rerunning setup; normal restarts retain it. OpenRouter fallback only occurs before any text is emitted; no paid fallback model is selected. External inference sends text to the configured provider, so use synthetic data until privacy and calling compliance are approved. Quotas, model availability and costs depend on provider/account.

@@ -10,3 +10,4 @@ frontend/dist/
 *.webm
 
 .runtime-backups/
+/.provider-config.json*

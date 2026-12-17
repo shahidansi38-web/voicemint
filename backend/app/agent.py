@@ -4,6 +4,7 @@ import re
 import httpx
 import asyncio
 import json
+from . import providers
 
 MARKETS = {
     "IN": "India: manufacturing and distribution, ERP modernization, Zoho and Odoo.",
@@ -38,24 +39,10 @@ def reply(market: str, history: list[dict], message: str) -> tuple[str, bool]:
         return STOP, True
     if market not in MARKETS:
         raise ValueError("Unsupported market")
-    base = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
-    model = os.getenv("LLM_MODEL", "qwen2.5:3b")
-    messages = [{"role": "system", "content": SYSTEM + "\n" + MARKETS[market]}]
-    messages.extend(history[-20:])
-    messages.append({"role": "user", "content": message})
-    headers = {}
-    if os.getenv("LLM_API_KEY"):
-        headers["Authorization"] = "Bearer " + os.environ["LLM_API_KEY"]
-    with httpx.Client(timeout=httpx.Timeout(60, connect=5)) as client:
-        response = client.post(base + "/chat/completions", headers=headers, json={
-            "model": model, "messages": messages, "temperature": 0.4, "max_tokens": 180,
-            "stream": False,
-        })
-        response.raise_for_status()
-        result = response.json()["choices"][0]["message"]["content"]
-    if not isinstance(result, str) or not result.strip():
-        raise ValueError("Empty local model response")
-    return result.strip()[:1400], False
+    async def collect():
+        return "".join([token async for token in stream_reply(market,history,message)])
+    return asyncio.run(collect()).strip(), False
+
 
 
 class SpeechChunks:
@@ -95,38 +82,5 @@ async def stream_reply(market: str, history: list[dict], message: str):
         return
     messages = [{"role": "system", "content": SYSTEM + "\n" + MARKETS[market]},
                 *history[-12:], {"role": "user", "content": message}]
-    base = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
-    headers = {"Accept": "text/event-stream"}
-    if os.getenv("LLM_API_KEY"):
-        headers["Authorization"] = "Bearer " + os.environ["LLM_API_KEY"]
-    emitted = 0
-    async with asyncio.timeout(45):
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5)) as client:
-            async with client.stream("POST", base + "/chat/completions",
-                    headers=headers, json={
-                        "model": os.getenv("LLM_MODEL", "qwen2.5:3b"),
-                        "messages": messages, "temperature": 0.35,
-                        "max_tokens": 100, "stream": True,
-                    }) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        break
-                    obj = json.loads(payload)
-                    if obj.get("error"):
-                        raise RuntimeError("Provider stream error")
-                    choices = obj.get("choices") or []
-                    if not choices:
-                        continue
-                    token = choices[0].get("delta", {}).get("content")
-                    if isinstance(token, str) and token:
-                        token = token[:1400-emitted]
-                        emitted += len(token)
-                        yield token
-                        if emitted >= 1400:
-                            break
-    if not emitted:
-        raise RuntimeError("No spoken model output")
+    async for token in providers.stream_routed(messages):
+        yield token

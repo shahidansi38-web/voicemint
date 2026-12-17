@@ -13,10 +13,10 @@ import json
 from urllib.parse import urlparse
 import os
 import time
-from . import agent, speech
+from . import agent, speech, providers
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.3.0")
+app = FastAPI(title="VoiceMint AI Lab", version="0.3.1")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
@@ -56,23 +56,24 @@ class Speak(BaseModel):
 @app.get("/api/health")
 def health():
     return {"status": "running", "version": app.version, "mode": "browser_lab",
-            "telephone_enabled": False, "llm_model": os.getenv("LLM_MODEL", "qwen2.5:3b"),
+            "telephone_enabled": False, "llm_model": providers.configured()[0].model,
             "speech_models": {"stt": os.getenv("WHISPER_MODEL", "small.en"), "tts": "Kokoro-82M"},
             "note": "Process health only; run the model smoke test before accepting the deployment."}
 
 @app.get("/api/readiness")
 def readiness():
     import httpx
-    base = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+    primary = providers.configured()[0]
+    base = primary.base_url
     headers = {}
-    if os.getenv("LLM_API_KEY"):
-        headers["Authorization"] = "Bearer " + os.environ["LLM_API_KEY"]
+    if primary.key:
+        headers["Authorization"] = "Bearer " + primary.key
     try:
         with httpx.Client(timeout=3) as client:
             response = client.get(base + "/models", headers=headers)
             response.raise_for_status()
             names = {x["id"] for x in response.json()["data"]}
-        llm_ready = os.getenv("LLM_MODEL", "qwen2.5:3b") in names
+        llm_ready = primary.model in names
     except Exception:
         llm_ready = False
     loaded = speech.loaded_models()
@@ -81,10 +82,10 @@ def readiness():
 
 @app.get("/api/config")
 def config():
-    host = urlparse(os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")).hostname
+    routes = providers.public_config()
     return {"markets": agent.MARKETS, "voices": list(agent.VOICES), "opening": agent.OPENING,
-            "external_inference": host not in {"localhost", "127.0.0.1", "::1", "ollama"},
-            "model": os.getenv("LLM_MODEL", "qwen2.5:3b")}
+            "external_inference": any(p["external"] for p in routes),
+            "model": routes[0]["model"], "providers": routes}
 
 @app.post("/api/turn")
 def turn(body: Turn):
@@ -92,8 +93,8 @@ def turn(body: Turn):
     try:
         result, ended = agent.reply(body.market, [m.model_dump() for m in body.history], body.message)
     except Exception:
-        log.exception("Local LLM request failed")
-        raise HTTPException(503, "Language model unavailable. Check the local model server and model name.")
+        log.exception("LLM request failed")
+        raise HTTPException(503, "Language model unavailable. Check the configured provider and model name.")
     return {"text": result, "ended": ended, "llm_ms": round((time.monotonic()-started)*1000)}
 
 @app.post("/api/turn-stream")
