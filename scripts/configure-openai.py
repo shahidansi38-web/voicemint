@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 C="voicemint-lab-1"
 LOCAL=ROOT/".provider-config.json"
 TARGET="/app/.provider-config.json"
-FILES=("providers.py","main.py")
+FILES=("providers.py","main.py","agent.py")
 PROBE="""
 import asyncio,json,sys,time
 sys.path.insert(0,'/tmp')
@@ -52,7 +52,7 @@ def main():
     fallback=[e for e in old["providers"] if e["name"] in ("gemini","openrouter")]
     if [e["name"] for e in fallback] not in (["gemini"],["gemini","openrouter"]):
         raise SystemExit("Unexpected previous configuration; no changes made.")
-    print("VoiceMint 0.4.3: Direct OpenAI GPT-4o Mini primary; Gemini and OpenRouter fallback.")
+    print("VoiceMint 0.4.4: Direct OpenAI GPT-4o Mini primary; Gemini and OpenRouter fallback.")
     print("One paid synthetic preflight request. Existing Deepgram configuration remains unchanged.")
     key=getpass.getpass("OpenAI API key (hidden): ").strip()
     if not key: raise SystemExit("No key entered.")
@@ -83,7 +83,7 @@ def main():
             result=subprocess.run(["docker","exec",C,"python","-c","import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).read().decode())"],capture_output=True,text=True)
             if result.returncode==0:
                 h=json.loads(result.stdout)
-                if h.get("version")=="0.4.3" and h["llm_model"]=="gpt-4o-mini" and h["speech_models"]["engine"]=="deepgram" and not h["telephone_enabled"]: break
+                if h.get("version")=="0.4.4" and h["llm_model"]=="gpt-4o-mini" and h["speech_models"]["engine"]=="deepgram" and not h["telephone_enabled"]: break
         else: raise RuntimeError("Health check failed")
         os.replace(tmp,LOCAL)
     except Exception:

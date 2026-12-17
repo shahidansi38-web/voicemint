@@ -16,7 +16,7 @@ import time
 from . import agent, speech, providers, cloud_speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.4.3")
+app = FastAPI(title="VoiceMint AI Lab", version="0.4.4")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
