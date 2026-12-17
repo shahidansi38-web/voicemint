@@ -40,3 +40,16 @@ API tests mock models. For real-model smoke after deployment: `docker compose -p
 
 ## Boundaries
 Internal operator pilot only. Basic authentication over localhost/SSH tunnel, not a public production authorization system. PostgreSQL persistence, streaming full-duplex audio, compliant SIP dialing, lead imports, CRM and meeting scheduling remain development milestones. No real customer calls can be placed. See docs/roadmap.md.
+
+## Optional external language model (separate profile)
+
+For the browser pilot, use only synthetic or explicitly authorized test dialogue. With external inference, text transcripts and the conversation history are sent to the configured provider; raw audio remains on the local speech engine. Confirm provider data terms first. No provider is configured by default.
+
+Set `LLM_BASE_URL` (approved OpenAI-compatible /v1 endpoint), `LLM_MODEL` (provider-supported model), and `LLM_API_KEY` in the private .env file, not Git or chat. Keep `VOICE_PORT` and lab login unchanged. Run only after verifying adequate disk space and the build window:
+
+```bash
+docker compose -p voicemint stop ollama
+docker compose -p voicemint -f compose.external.yaml up -d --build lab
+```
+
+This keeps the existing project speech model volume and does not require Ollama for the external mode. Stop only the lab when finished. The Dockerfile installs the non-transformer English spaCy model and removes the incompatible optional curated transformer extension, following the successful existing-container diagnostic; fresh image build and speech inference still need to be validated.
