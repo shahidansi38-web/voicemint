@@ -3,7 +3,7 @@ import io
 import os
 import threading
 import wave
-import tempfile
+import subprocess
 from .agent import VOICES
 
 _lock = threading.RLock()
@@ -13,20 +13,36 @@ _tts = {}
 def loaded_models():
     return {"whisper_loaded": _whisper is not None, "tts_loaded": bool(_tts)}
 
+def decode_pcm(audio: bytes):
+    """Normalize browser and WAV audio without depending on PyAV's changing API."""
+    import numpy as np
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+         "-protocol_whitelist", "pipe", "-threads", "1", "-i", "pipe:0",
+         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
+         "-t", "36", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"],
+        input=audio, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=30, check=False,
+    )
+    if result.returncode or not result.stdout:
+        raise ValueError("Invalid or unsupported audio input")
+    pcm = np.frombuffer(result.stdout, dtype="<f4").copy()
+    if pcm.size > 35 * 16000:
+        raise ValueError("Audio exceeds the 35-second lab limit")
+    return pcm
+
 def transcribe(audio: bytes) -> str:
     global _whisper
     from faster_whisper import WhisperModel
+    pcm = decode_pcm(audio)
     with _lock:
         if _whisper is None:
             device = os.getenv("WHISPER_DEVICE", "cpu")
             _whisper = WhisperModel(os.getenv("WHISPER_MODEL", "small.en"), device=device,
                                     compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8"))
-        with tempfile.NamedTemporaryFile(suffix=".audio") as file:
-            file.write(audio)
-            file.flush()
-            segments, _ = _whisper.transcribe(file.name, language="en", vad_filter=True,
-                                               beam_size=1)
-            return " ".join(s.text.strip() for s in segments).strip()
+        segments, _ = _whisper.transcribe(pcm, language="en", vad_filter=True,
+                                           beam_size=1)
+        return " ".join(s.text.strip() for s in segments).strip()
 
 def synthesize(text: str, profile: str) -> bytes:
     import numpy as np
