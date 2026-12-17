@@ -101,7 +101,7 @@ def main():
             response=subprocess.run(["docker","exec",C,"python","-c","import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).read().decode())"],capture_output=True,text=True)
             if response.returncode==0:
                 h=json.loads(response.stdout)
-                if h.get("version")=="0.4.1" and h["speech_models"]["engine"]=="deepgram" and h["llm_model"].startswith("gemini") and not h["telephone_enabled"]: break
+                if h.get("version")=="0.4.2" and h["speech_models"]["engine"]=="deepgram" and h["llm_model"].startswith("gemini") and not h["telephone_enabled"]: break
         else: raise RuntimeError("Health check failed")
         os.replace(tmp,LOCAL)
     except Exception:

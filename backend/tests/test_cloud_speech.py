@@ -31,3 +31,33 @@ class CloudTests(unittest.TestCase):
             response=TestClient(app).post("/api/speak-stream",json={"text":"Hello"})
             self.assertEqual(response.status_code,200)
             self.assertEqual(len(response.content),4800)
+
+class CloudRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transient_stream_retry(self):
+        import httpx
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            if len(calls)==1:
+                return httpx.Response(503)
+            return httpx.Response(200,content=b"\x00\x00"*2400)
+        actual=httpx.AsyncClient
+        transport=httpx.MockTransport(handler)
+        with patch("app.cloud_speech.httpx.AsyncClient",side_effect=lambda **kw: actual(transport=transport,**kw)):
+            stream=await cloud_speech.open_stream(cloud_speech.Deepgram("test"),"Synthetic test","warm")
+            result=b"".join([x async for x in stream])
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(result),4800)
+
+    async def test_auth_failure_not_retried(self):
+        import httpx
+        calls=[]
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(401)
+        actual=httpx.AsyncClient
+        transport=httpx.MockTransport(handler)
+        with patch("app.cloud_speech.httpx.AsyncClient",side_effect=lambda **kw: actual(transport=transport,**kw)):
+            with self.assertRaises(httpx.HTTPStatusError):
+                await cloud_speech.open_stream(cloud_speech.Deepgram("test"),"Synthetic test","warm")
+        self.assertEqual(len(calls),1)

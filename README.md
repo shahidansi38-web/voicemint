@@ -68,3 +68,6 @@ Run `python3 scripts/configure-deepgram.py` in the existing VPS checkout after p
 
 ### v0.4.1 fast routing (existing 0.4 Deepgram lab)
 After pulling, run `bash scripts/upgrade-fast-routing.sh`. Patches the router only, preserving credentials and containers. Gemini gets 3.5 seconds to finish a short reply when a fallback is available; OpenRouter gets 5 seconds. Flash-Lite uses its default minimal reasoning. Partial responses remain buffered and are discarded safely before fallback. Audio still streams progressively. Use `docker compose -p voicemint logs --since=10m lab | grep 'VoiceMint LLM'` to inspect per-provider latency without logging conversation content or keys. This is a latency/availability tradeoff; fallback may use additional quota. Physical browser validation remains required.
+
+### v0.4.2 Deepgram speech reliability
+Existing v0.4.1 lab: `git pull --ff-only origin main && bash scripts/upgrade-speech-retry.sh`. Before sending initial audio, one bounded retry is allowed on transient transport errors or upstream 408/429/5xx; authentication/input errors are not retried and long Retry-After delays are honored by not retrying. Provider status and time are logged without keys or transcripts. No image rebuild. Run browser-e2e.py and inspect `docker compose -p voicemint logs --since=10m lab | grep 'VoiceMint'`.

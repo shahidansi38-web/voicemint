@@ -16,7 +16,7 @@ import time
 from . import agent, speech, providers, cloud_speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.4.1")
+app = FastAPI(title="VoiceMint AI Lab", version="0.4.2")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
@@ -163,8 +163,8 @@ async def speak_stream(body: Speak):
         raise HTTPException(409, "Streaming cloud speech is not configured")
     try:
         audio = await cloud_speech.open_stream(engine,body.text,body.voice)
-    except Exception:
-        log.warning("Cloud speech stream unavailable")
+    except Exception as exc:
+        log.warning("Cloud speech stream unavailable: status=%s reason=%s",cloud_speech.error_status(exc),type(exc).__name__)
         raise HTTPException(503,"Streaming speech unavailable")
     return StreamingResponse(audio,media_type="application/octet-stream",
                              headers={"X-Audio-Rate":"24000","X-Accel-Buffering":"no"})

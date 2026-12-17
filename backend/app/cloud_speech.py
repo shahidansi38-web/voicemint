@@ -1,5 +1,8 @@
 """Opt-in Deepgram speech engine. Secrets stay server-side; no silent cloud fallback."""
 import io
+import asyncio
+import logging
+import time
 import json
 import os
 from dataclasses import dataclass, field
@@ -11,6 +14,7 @@ CONFIG = "/app/.speech-config.json"
 BASE = "https://api.deepgram.com/v1"
 VOICES = {"warm":"aura-2-thalia-en","executive":"aura-2-orion-en","british":"aura-2-pandora-en"}
 RATE = 24000
+log = logging.getLogger("uvicorn.error")
 
 @dataclass(frozen=True)
 class Deepgram:
@@ -70,20 +74,56 @@ def synthesize(engine,text,profile):
         response.raise_for_status()
         return wrap_wav(response.content)
 
-async def open_stream(engine,text,profile):
-    client=httpx.AsyncClient(timeout=httpx.Timeout(25,connect=5))
-    try:
-        req=client.build_request("POST",BASE+"/speak",**tts_args(engine,text,profile))
-        response=await client.send(req,stream=True)
-        response.raise_for_status()
-    except BaseException:
-        await client.aclose()
-        raise
-    async def stream():
+def retryable(exc):
+    if isinstance(exc,httpx.HTTPStatusError):
+        if exc.response.status_code not in {408,429,500,502,503,504}:
+            return False
         try:
-            async for chunk in response.aiter_bytes(chunk_size=4800):
-                yield chunk
-        finally:
-            await response.aclose()
+            return float(exc.response.headers.get("Retry-After","0")) <= 1.0
+        except ValueError:
+            return False
+    return isinstance(exc,(httpx.TransportError,TimeoutError)) or isinstance(exc,StopAsyncIteration)
+
+def error_status(exc):
+    return getattr(getattr(exc,"response",None),"status_code",None)
+
+async def open_stream(engine,text,profile):
+    # Retry at most once, only before the browser receives any audio.
+    for attempt in range(2):
+        client=httpx.AsyncClient(timeout=httpx.Timeout(8,connect=4))
+        response=None
+        started=time.monotonic()
+        try:
+            req=client.build_request("POST",BASE+"/speak",**tts_args(engine,text,profile))
+            response=await client.send(req,stream=True)
+            response.raise_for_status()
+            iterator=response.aiter_bytes(chunk_size=4800)
+            first=await anext(iterator)
+            if not first:
+                raise StopAsyncIteration()
+            log.info("VoiceMint Deepgram TTS first audio: attempt=%d elapsed_ms=%d",
+                     attempt+1,round((time.monotonic()-started)*1000))
+        except BaseException as exc:
+            if response is not None:
+                await response.aclose()
             await client.aclose()
-    return stream()
+            if not isinstance(exc,Exception):
+                raise
+            log.warning("VoiceMint Deepgram TTS failed: attempt=%d status=%s reason=%s elapsed_ms=%d",
+                        attempt+1,error_status(exc),type(exc).__name__,round((time.monotonic()-started)*1000))
+            if attempt==0 and retryable(exc):
+                delay=0.25
+                if isinstance(exc,httpx.HTTPStatusError):
+                    delay=max(delay,float(exc.response.headers.get("Retry-After","0")))
+                await asyncio.sleep(delay)
+                continue
+            raise
+        async def stream():
+            try:
+                yield first
+                async for chunk in iterator:
+                    yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+        return stream()
