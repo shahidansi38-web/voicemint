@@ -1,5 +1,5 @@
 # VoiceMint AI — ANSI Technologies
-Version 0.2.0 | Authenticated voice laboratory
+Version 0.3.0 | Authenticated hands-free voice laboratory
 
 Self-hosted browser voice agent using React, Python/FastAPI, Faster-Whisper, local Ollama and Kokoro. No commercial AI voice-agent subscription and no outbound telephony capability.
 
@@ -24,7 +24,7 @@ ssh -N -L 18080:127.0.0.1:18080 user@your-server
 Open http://localhost:18080 and authenticate using LAB_USERNAME and LAB_PASSWORD from the server's .env. Do not share credentials. Port 18080 is bound only to loopback. Do not expose this lab through a public reverse proxy. Microphone permissions require localhost or HTTPS. On the server, stop the pilot without deleting models using `docker compose -p voicemint stop` from the repository. No other Docker projects are touched.
 
 ## Test the lab
-Select India, US or UAE and an English voice profile. Agree to microphone processing. Hear the introduction, record a response (up to 30 seconds) or type one. The backend transcribes, calls the local LLM, and synthesizes WAV speech. Interrupt audio or record to stop playback. This is push-to-talk, not full duplex. Audio is not persisted by the application; temporary transcription input is deleted. The transcript remains in browser memory until reset/reload.
+Select India, US or UAE and an English voice profile. Agree to microphone processing. Hear the introduction, record a response (up to 30 seconds) or type one. The backend transcribes, calls the local LLM, and synthesizes WAV speech. Interrupt audio or record to stop playback. Hands-free turn detection, interruption and incremental playback are available, with push-to-talk fallback. Audio is not persisted by the application; temporary transcription input is deleted. The transcript remains in browser memory until reset/reload.
 
 American and British English voice profiles are provided; Indian-English voice quality requires further evaluation. Models may be configured. The health endpoint reports process availability. Authenticated /api/readiness reports model listing/load flags but does not guarantee inference. The smoke script performs synthesis, transcription, local LLM and opt-out tests and prints actual latency.
 
@@ -39,7 +39,7 @@ python -m unittest discover -s tests -v
 API tests mock models. For real-model smoke after deployment: `docker compose -p voicemint exec -T lab python /app/smoke.py`.
 
 ## Boundaries
-Internal operator pilot only. Basic authentication over localhost/SSH tunnel, not a public production authorization system. PostgreSQL persistence, streaming full-duplex audio, compliant SIP dialing, lead imports, CRM and meeting scheduling remain development milestones. No real customer calls can be placed. See docs/roadmap.md.
+Internal operator pilot only. Basic authentication over localhost/SSH tunnel, not a public production authorization system. PostgreSQL persistence, streaming partial STT and SIP full-duplex telephony, compliant dialing, lead imports, CRM and meeting scheduling remain development milestones. No real customer calls can be placed. See docs/roadmap.md.
 
 ## Optional external language model (separate profile)
 
@@ -53,3 +53,7 @@ docker compose -p voicemint -f compose.external.yaml up -d --build lab
 ```
 
 This keeps the existing project speech model volume and does not require Ollama for the external mode. Stop only the lab when finished. The Dockerfile installs the non-transformer English spaCy model and removes the incompatible optional curated transformer extension, following the successful existing-container diagnostic; fresh image build and speech inference still need to be validated.
+
+## Upgrade existing pilot to v0.3
+
+If you already have a working lab container, pull the source and execute `bash scripts/upgrade-voice-lab.sh`. This updates only the existing VoiceMint lab container after building the frontend stage and backing up app/UI files. It does not recreate containers or pull additional language models. See [voice pilot validation](docs/voice-lab-v0.3.md). This is a browser-only incremental speech pilot. Latency and real-device microphone tests are not yet certified.

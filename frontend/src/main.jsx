@@ -1,49 +1,185 @@
 import React, {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
+import {TurnDetector,toWav} from './voice'
 import './styles.css'
 
-async function api(path,body,signal){
+async function api(path, body, signal){
   const audio=body instanceof Blob
-  const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':audio?(body.type||'application/octet-stream'):'application/json'},body:audio?body:JSON.stringify(body),signal})
+  const response=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':audio?body.type:'application/json'},body:audio?body:JSON.stringify(body),signal})
   if(!response.ok){let detail;try{detail=(await response.json()).detail}catch{}throw Error(typeof detail==='string'?detail:'Request failed ('+response.status+')')}
-  return path==='speak'?response.blob():response.json()
+  return path==='speak'?response.arrayBuffer():response.json()
+}
+async function readEvents(body,signal,onEvent){
+  const response=await fetch('/api/turn-stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal})
+  if(!response.ok||!response.body)throw Error('Streaming conversation unavailable ('+response.status+')')
+  const reader=response.body.getReader(), decoder=new TextDecoder()
+  let pending='', done=false
+  try{
+    while(true){
+      const item=await reader.read()
+      if(item.done)break
+      pending+=decoder.decode(item.value,{stream:true})
+      const lines=pending.split('\n');pending=lines.pop()
+      for(const line of lines)if(line.trim()){const event=JSON.parse(line);onEvent(event);if(event.event==='done')done=true}
+    }
+    pending+=decoder.decode()
+    if(pending.trim()){const event=JSON.parse(pending);onEvent(event);if(event.event==='done')done=true}
+    if(!done)throw Error('Conversation stream ended early')
+  }finally{await reader.cancel().catch(()=>{})}
 }
 const markets={IN:'India',US:'United States',AE:'United Arab Emirates'}
 const voices={warm:'Warm · American English',executive:'Executive · American English',british:'Professional · British English'}
 function App(){
- const [market,setMarket]=useState('IN'),[voice,setVoice]=useState('warm'),[status,setStatus]=useState('Idle'),[active,setActive]=useState(false),[consent,setConsent]=useState(false),[messages,setMessages]=useState([]),[input,setInput]=useState(''),[error,setError]=useState(''),[recording,setRecording]=useState(false),[latency,setLatency]=useState(null),[busy,setBusy]=useState(false)
- const playback=useRef(null),controller=useRef(null),rec=useRef(null),stream=useRef(null),version=useRef(0),timeout=useRef(null),url=useRef(null),history=useRef([]),live=useRef(false),busyRef=useRef(false),bottom=useRef(null)
- function clearAudio(){if(playback.current){playback.current.pause();playback.current=null}if(url.current){URL.revokeObjectURL(url.current);url.current=null}}
- function cancel(){version.current++;controller.current?.abort();clearAudio();clearTimeout(timeout.current);if(rec.current?.state==='recording'){rec.current.onstop=null;rec.current.stop()}stream.current?.getTracks().forEach(t=>t.stop());stream.current=null;setRecording(false);busyRef.current=false;setBusy(false)}
- function end(){cancel();live.current=false;setActive(false);setStatus('Ended')}
- function append(role,content){history.current=[...history.current,{role,content}];setMessages(history.current)}
- async function speak(text,id,signal){
-   setStatus('Generating speech'); const blob=await api('speak',{text,voice},signal)
-   if(id!==version.current)return
-   clearAudio();url.current=URL.createObjectURL(blob);const a=new Audio(url.current);playback.current=a;a.onended=()=>{if(id===version.current){clearAudio();setStatus(live.current?'Ready to listen':'Ended')}};a.onerror=()=>{setError('Audio playback failed');setStatus('Ready to listen')};setStatus('Speaking');await a.play()
- }
- async function start(){cancel();history.current=[];setMessages([]);setError('');setLatency(null);live.current=true;setActive(true);const id=version.current;const c=new AbortController();controller.current=c;try{const cfg=await fetch('/api/config',{signal:c.signal}).then(r=>{if(!r.ok)throw Error('Configuration unavailable');return r.json()});if(id!==version.current)return;append('assistant',cfg.opening);await speak(cfg.opening,id,c.signal)}catch(e){if(id===version.current){setError(e.message);setStatus('Ready to listen')}}}
- async function submit(text,blob){
-   if(!live.current||busyRef.current)return
-   cancel();const id=version.current;const c=new AbortController();controller.current=c;busyRef.current=true;setBusy(true);setError('')
-   try{if(blob){setStatus('Transcribing');text=(await api('transcribe',blob,c.signal)).text}
-     if(id!==version.current)return
-     if(!text?.trim()){setStatus('Ready to listen');setError('No speech detected. Please try again.');return}
-     const previous=history.current.slice(-20);append('user',text);setInput('');setStatus('Thinking')
-     const result=await api('turn',{market,history:previous,message:text},c.signal)
-     if(id!==version.current)return;append('assistant',result.text);setLatency(result.llm_ms)
-     if(result.ended){live.current=false;setActive(false)}
-     await speak(result.text,id,c.signal)
-   }catch(e){if(id===version.current){setError(e.message);setStatus(live.current?'Ready to listen':'Ended')}}finally{if(id===version.current){busyRef.current=false;setBusy(false)}}
- }
- async function record(){
-   if(!active||busy)return
-   if(recording){rec.current?.stop();return}
-   cancel();const id=version.current;setError('')
-   try{const s=await navigator.mediaDevices.getUserMedia({audio:true});if(id!==version.current||!live.current){s.getTracks().forEach(t=>t.stop());return}stream.current=s;const r=new MediaRecorder(s);rec.current=r;const chunks=[];r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};r.onstop=()=>{clearTimeout(timeout.current);s.getTracks().forEach(t=>t.stop());stream.current=null;setRecording(false);if(id===version.current)submit('',new Blob(chunks,{type:r.mimeType}))};r.start();setRecording(true);setStatus('Listening');timeout.current=setTimeout(()=>{if(r.state==='recording')r.stop()},30000)}catch(e){stream.current?.getTracks().forEach(t=>t.stop());setError('Microphone unavailable: '+e.message);setStatus('Ready to listen')}
- }
- useEffect(()=>{bottom.current?.scrollIntoView({behavior:'smooth'})},[messages])
- useEffect(()=>()=>{controller.current?.abort();clearTimeout(timeout.current);stream.current?.getTracks().forEach(t=>t.stop());clearAudio()},[])
- return <div className="shell"><aside><div className="brand"><span className="mark">V</span><div>VoiceMint<small>by ANSI Technologies</small></div></div><nav><div className="selected">◉ Voice Lab</div></nav><div className="aside-note"><b>Private pilot</b><p>Browser audio only. Phone network disconnected.</p></div></aside><main><header><div><div className="eyebrow">VOICE INTELLIGENCE</div><h1>Conversation lab</h1><p>Test the ANSI AI business development agent.</p></div><span className="pill">● Browser sandbox</span></header><div className="layout"><section className="panel session"><h2>Session settings</h2><label>Target market<select value={market} disabled={active||busy||status==='Speaking'||status==='Generating speech'} onChange={e=>setMarket(e.target.value)}>{Object.entries(markets).map(([v,n])=><option value={v} key={v}>{n}</option>)}</select></label><label>Voice profile<select value={voice} disabled={active||busy||status==='Speaking'||status==='Generating speech'} onChange={e=>setVoice(e.target.value)}>{Object.entries(voices).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label><div className="check"><input type="checkbox" checked={consent} disabled={active} onChange={e=>setConsent(e.target.checked)}/><span>I agree to process my microphone audio for this test session.</span></div><button className="primary" disabled={!consent||active||status==='Speaking'||status==='Generating speech'} onClick={start}>Start conversation</button><button className="secondary" disabled={!active&&status!=='Speaking'&&status!=='Generating speech'} onClick={end}>End session</button><div className="metric"><small>Last language model response</small><strong>{latency===null?'—':latency+' ms'}</strong></div><div className="metric"><small>Phone connectivity</small><strong>Disabled</strong></div></section><section className="panel dialogue"><div className="agent"><div className={'avatar '+(status==='Speaking'?'pulse':'')}>A</div><div><h2>Alex</h2><p>ANSI AI business development</p></div><span className="status">{status}</span></div><div className="transcript">{messages.length===0?<div className="empty"><div className="orb">∿</div><h3>Ready when you are</h3><p>Start a session to hear the agent and test its responses.</p></div>:messages.map((m,i)=><div className={'message '+m.role} key={i}><small>{m.role==='assistant'?'Alex · AI':'You'}</small><p>{m.content}</p></div>)}<div ref={bottom}/></div>{error&&<div role="alert" className="error">{error}</div>}<div className="controls"><button className={'mic '+(recording?'recording':'')} disabled={!active||busy} onClick={record}>{recording?'■ Stop recording':'● Record response'}</button><button className="secondary" disabled={status!=='Speaking'&&status!=='Generating speech'} onClick={()=>{cancel();setStatus(live.current?'Ready to listen':'Ended')}}>Interrupt audio</button></div><form onSubmit={e=>{e.preventDefault();if(input.trim())submit(input.trim())}}><input value={input} maxLength={2000} onChange={e=>setInput(e.target.value)} disabled={!active||busy||recording} placeholder="Or type a response…" aria-label="Type a response"/><button disabled={!active||busy||recording||!input.trim()} className="primary">Send</button></form><small className="hint">Push-to-talk · Audio is processed locally when local models are configured. No telephone calls are placed.</small></section></div></main></div>
+  const [config,setConfig]=useState(null),[market,setMarket]=useState('IN'),[voice,setVoice]=useState('warm'),[mode,setMode]=useState('auto'),[status,setStatus]=useState('Idle'),[active,setActive]=useState(false),[consent,setConsent]=useState(false),[messages,setMessages]=useState([]),[input,setInput]=useState(''),[error,setError]=useState(''),[recording,setRecording]=useState(false),[micReady,setMicReady]=useState(false),[latency,setLatency]=useState(null),[llmMs,setLlmMs]=useState(null)
+  const session=useRef(0),turn=useRef(0),live=useRef(false),controller=useRef(null),context=useRef(null),media=useRef(null),node=useRef(null),detector=useRef(null),source=useRef(null),history=useRef([]),phase=useRef('Idle'),bottom=useRef(null),settings=useRef({}),firstAudio=useRef(null)
+  function phaseTo(s){phase.current=s;setStatus(s)}
+  function append(role,content,id=null){
+    const prior=history.current
+    if(role==='assistant'&&id!==null&&prior.at(-1)?.turn===id&&prior.at(-1)?.role==='assistant'){
+      history.current=[...prior.slice(0,-1),{...prior.at(-1),content:prior.at(-1).content+' '+content}]
+    }else history.current=[...prior,{role,content,turn:id}]
+    setMessages(history.current)
+  }
+  function cancelTurn(){
+    turn.current++;controller.current?.abort();controller.current=null
+    if(source.current){try{source.current.stop()}catch{}source.current=null}
+  }
+  function releaseMic(){
+    if(node.current){node.current.port.onmessage=null;node.current.disconnect();node.current=null}
+    media.current?.getTracks().forEach(t=>t.stop());media.current=null
+    detector.current?.reset();detector.current=null;setMicReady(false);setRecording(false)
+  }
+  function stopSession(){
+    session.current++;live.current=false;cancelTurn();releaseMic()
+    context.current?.close().catch(()=>{});context.current=null
+    setActive(false);phaseTo('Ended')
+  }
+  function beginTurn(){
+    cancelTurn();const id=turn.current,c=new AbortController();controller.current=c
+    return {id,c}
+  }
+  function valid(id,c){return live.current&&turn.current===id&&!c.signal.aborted}
+  async function playAudio(buffer,text,id,c,started){
+    if(!valid(id,c))return
+    const ctx=context.current
+    if(!ctx)throw Error('Audio context is unavailable')
+    const decoded=await ctx.decodeAudioData(buffer)
+    if(!valid(id,c))return
+    await ctx.resume()
+    if(!valid(id,c))return
+    await new Promise((resolve,reject)=>{
+      const audio=ctx.createBufferSource();audio.buffer=decoded;audio.connect(ctx.destination)
+      source.current=audio
+      const finish=()=>{c.signal.removeEventListener('abort',abort);try{audio.disconnect()}catch{}if(source.current===audio)source.current=null;resolve()}
+      const abort=()=>{try{audio.stop()}catch{}finish()}
+      audio.onended=finish;c.signal.addEventListener('abort',abort,{once:true})
+      if(c.signal.aborted){abort();return}
+      try{
+        audio.start()
+        append('assistant',text,id)
+        phaseTo('Speaking')
+        if(firstAudio.current!==id){firstAudio.current=id;setLatency(Math.round(performance.now()-started))}
+      }catch(e){finish();reject(e)}
+    })
+  }
+  // Independent queues allow decoding/synthesis of the next chunk while the previous one plays.
+  function speaker(id,c,started){
+    let synth=Promise.resolve(), playback=Promise.resolve()
+    return {
+      add(text){
+        if(!valid(id,c)||!text.trim())return
+        const generated=synth.then(async()=>{
+          if(!valid(id,c))return null
+          if(phase.current!=='Speaking')phaseTo('Generating speech')
+          return api('speak',{text,voice:settings.current.voice},c.signal)
+        })
+        synth=generated.catch(()=>{})
+        playback=playback.then(async()=>{
+          const buffer=await generated
+          if(buffer&&valid(id,c))await playAudio(buffer,text,id,c,started)
+        })
+        playback.catch(()=>{})
+      },
+      async finish(){await playback}
+    }
+  }
+  async function submit(text,blob){
+    if(!live.current)return
+    detector.current?.reset();setRecording(false)
+    const {id,c}=beginTurn(), started=performance.now()
+    setError('');setLatency(null);setLlmMs(null)
+    try{
+      if(blob){phaseTo('Transcribing');text=(await api('transcribe',blob,c.signal)).text}
+      if(!valid(id,c))return
+      if(!text?.trim()){phaseTo('Ready to listen');return}
+      const previous=history.current.slice(-12).map(({role,content})=>({role,content}))
+      append('user',text);setInput('');phaseTo('Thinking')
+      const queue=speaker(id,c,started)
+      let ending=false
+      await readEvents({market:settings.current.market,history:previous,message:text},c.signal,event=>{
+        if(!valid(id,c))return
+        if(event.event==='speech')queue.add(event.text)
+        if(event.event==='error')throw Error(event.message)
+        if(event.event==='done'){
+          ending=Boolean(event.ended);setLlmMs(event.llm_ms)
+          if(ending)releaseMic()
+        }
+      })
+      await queue.finish()
+      if(!valid(id,c))return
+      if(ending)stopSession()
+      else phaseTo('Ready to listen')
+    }catch(e){if(valid(id,c)){cancelTurn();setError(e.message);phaseTo('Ready to listen')}}
+  }
+  function onFrame(frame,sid){
+    if(!live.current||session.current!==sid||!detector.current)return
+    const current=phase.current
+    // Hands-free barge-in is available during assistant speech or generation, but not while decoding a prior utterance.
+    const enabled=settings.current.mode==='auto'&&current!=='Transcribing'&&current!=='Connecting'
+    const event=detector.current.push(frame,enabled,current==='Speaking')
+    if(!event)return
+    if(event.type==='start'){cancelTurn();setRecording(true);phaseTo('Listening')}
+    else{
+      setRecording(false)
+      if(event.type==='end')submit('',toWav(event.frames,event.length,context.current.sampleRate))
+      else phaseTo('Ready to listen')
+    }
+  }
+  async function setupMic(sid,ctx){
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
+    if(session.current!==sid||!live.current){stream.getTracks().forEach(t=>t.stop());return}
+    try{
+      await ctx.audioWorklet.addModule('/capture-worklet.js')
+      if(session.current!==sid||!live.current){stream.getTracks().forEach(t=>t.stop());return}
+      const input=ctx.createMediaStreamSource(stream), worklet=new AudioWorkletNode(ctx,'voicemint-capture'), gain=ctx.createGain()
+      gain.gain.value=0;input.connect(worklet);worklet.connect(gain);gain.connect(ctx.destination)
+      media.current=stream;node.current=worklet;detector.current=new TurnDetector(ctx.sampleRate)
+      worklet.port.onmessage=e=>onFrame(e.data,sid)
+      setMicReady(true)
+    }catch(e){stream.getTracks().forEach(t=>t.stop());throw e}
+  }
+  async function start(){
+    stopSession();const sid=session.current;history.current=[];setMessages([]);setError('');setLatency(null);setLlmMs(null);live.current=true;setActive(true);phaseTo('Connecting')
+    settings.current={market,voice,mode}
+    try{
+      const ctx=new AudioContext();context.current=ctx;await ctx.resume()
+      try{await setupMic(sid,ctx)}catch(e){if(session.current===sid){setError('Microphone unavailable. You can still type responses. '+e.message)}}
+      if(session.current!==sid||!live.current)return
+      const {id,c}=beginTurn(),queue=speaker(id,c,performance.now())
+      queue.add(config.opening);await queue.finish()
+      if(valid(id,c))phaseTo('Ready to listen')
+    }catch(e){if(session.current===sid&&live.current){setError(e.message);phaseTo('Ready to listen')}}
+  }
+  function manual(){
+    if(!live.current||!detector.current)return
+    if(recording){
+      const event=detector.current.finish();setRecording(false)
+      if(event.type==='end')submit('',toWav(event.frames,event.length,context.current.sampleRate));else phaseTo('Ready to listen')
+    }else{cancelTurn();detector.current.beginManual();setRecording(true);phaseTo('Listening')}
+  }
+  useEffect(()=>{fetch('/api/config').then(r=>{if(!r.ok)throw Error('Configuration unavailable');return r.json()}).then(setConfig).catch(e=>setError(e.message))},[])
+  useEffect(()=>{bottom.current?.scrollIntoView({behavior:'smooth'})},[messages])
+  useEffect(()=>()=>{live.current=false;session.current++;controller.current?.abort();media.current?.getTracks().forEach(t=>t.stop());context.current?.close().catch(()=>{})},[])
+  return <div className="shell"><aside><div className="brand"><span className="mark">V</span><div>VoiceMint<small>by ANSI Technologies</small></div></div><nav><div className="selected">◉ Voice Lab</div></nav><div className="aside-note"><b>Private pilot</b><p>Browser audio only. Phone network disconnected.</p></div></aside><main><header><div><div className="eyebrow">VOICE INTELLIGENCE</div><h1>Conversation lab</h1><p>Speak naturally. Interrupt or ask a follow-up at any time.</p></div><span className="pill">● Browser pilot v0.3</span></header><div className="layout"><section className="panel session"><h2>Session settings</h2><label>Target market<select value={market} disabled={active} onChange={e=>setMarket(e.target.value)}>{Object.entries(markets).map(([v,n])=><option value={v} key={v}>{n}</option>)}</select></label><label>Voice profile<select value={voice} disabled={active} onChange={e=>setVoice(e.target.value)}>{Object.entries(voices).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label><label>Conversation mode<select value={mode} disabled={active} onChange={e=>setMode(e.target.value)}><option value="auto">Hands-free conversation</option><option value="manual">Push-to-talk fallback</option></select></label><p className="hint">Use headphones for reliable interruptions. Avoid real customer data in the pilot.</p><div className="check"><input type="checkbox" checked={consent} disabled={active} onChange={e=>setConsent(e.target.checked)}/><span>I agree to process my microphone audio and test conversation. {config?.external_inference?'Transcribed text is sent to the configured external language model.':''}</span></div><button className="primary" disabled={!config||!consent||active} onClick={start}>Start conversation</button><button className="secondary" disabled={!active} onClick={stopSession}>End session</button><div className="metric"><small>Last turn to first audio</small><strong>{latency===null?'—':latency+' ms'}</strong></div><div className="metric"><small>Last complete model response</small><strong>{llmMs===null?'—':llmMs+' ms'}</strong></div><div className="metric"><small>Language model</small><strong>{config?.model||'—'}</strong></div></section><section className="panel dialogue"><div className="agent"><div className={'avatar '+(status==='Speaking'?'pulse':'')}>A</div><div><h2>Alex</h2><p>ANSI AI business development</p></div><span className="status">{status}</span></div><div className="transcript">{messages.length===0?<div className="empty"><div className="orb">∿</div><h3>Ready when you are</h3><p>Start a session to test voice and interruption.</p></div>:messages.map((m,i)=><div className={'message '+m.role} key={i}><small>{m.role==='assistant'?'Alex · AI':'You'}</small><p>{m.content}</p></div>)}<div ref={bottom}/></div>{error&&<div role="alert" className="error">{error}</div>}<div className="controls"><button className={'mic '+(recording?'recording':'')} disabled={!active||!micReady||status==='Connecting'||status==='Transcribing'} onClick={manual}>{recording?'■ Finish speech':'● Record manually'}</button><button className="secondary" disabled={!active||recording||status==='Ready to listen'} onClick={()=>{cancelTurn();phaseTo('Ready to listen')}}>Interrupt</button></div><form onSubmit={e=>{e.preventDefault();if(active&&input.trim())submit(input.trim())}}><input value={input} maxLength={2000} onChange={e=>setInput(e.target.value)} disabled={!active||recording} placeholder="Or type a response…" aria-label="Type a response"/><button disabled={!active||recording||!input.trim()} className="primary">Send</button></form><small className="hint">{mode==='auto'?'Hands-free voice activity detection and sentence-level audio.':'Push-to-talk fallback.'} No telephone calls are placed.</small></section></div></main></div>
 }
 createRoot(document.getElementById('root')).render(<App/>)

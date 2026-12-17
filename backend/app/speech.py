@@ -39,7 +39,8 @@ def transcribe(audio: bytes) -> str:
         if _whisper is None:
             device = os.getenv("WHISPER_DEVICE", "cpu")
             _whisper = WhisperModel(os.getenv("WHISPER_MODEL", "small.en"), device=device,
-                                    compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8"))
+                                    compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8"),
+                                    cpu_threads=2, num_workers=1)
         segments, _ = _whisper.transcribe(pcm, language="en", vad_filter=True,
                                            beam_size=1)
         return " ".join(s.text.strip() for s in segments).strip()

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -9,12 +9,14 @@ import base64
 import binascii
 import hmac
 import logging
+import json
+from urllib.parse import urlparse
 import os
 import time
 from . import agent, speech
 
 log = logging.getLogger("voicemint")
-app = FastAPI(title="VoiceMint AI Lab", version="0.2.0")
+app = FastAPI(title="VoiceMint AI Lab", version="0.3.0")
 @app.middleware("http")
 async def protect_lab(request: Request, call_next):
     # Local developer mode may omit credentials; deployment requires both.
@@ -79,7 +81,10 @@ def readiness():
 
 @app.get("/api/config")
 def config():
-    return {"markets": agent.MARKETS, "voices": list(agent.VOICES), "opening": agent.OPENING}
+    host = urlparse(os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")).hostname
+    return {"markets": agent.MARKETS, "voices": list(agent.VOICES), "opening": agent.OPENING,
+            "external_inference": host not in {"localhost", "127.0.0.1", "::1", "ollama"},
+            "model": os.getenv("LLM_MODEL", "qwen2.5:3b")}
 
 @app.post("/api/turn")
 def turn(body: Turn):
@@ -90,6 +95,35 @@ def turn(body: Turn):
         log.exception("Local LLM request failed")
         raise HTTPException(503, "Language model unavailable. Check the local model server and model name.")
     return {"text": result, "ended": ended, "llm_ms": round((time.monotonic()-started)*1000)}
+
+@app.post("/api/turn-stream")
+async def turn_stream(body: Turn, request: Request):
+    def event(kind, **fields):
+        return json.dumps({"event":kind, **fields}, ensure_ascii=False) + "\n"
+
+    async def generate():
+        started = time.monotonic()
+        if agent.is_stop(body.message):
+            yield event("speech", text=agent.STOP)
+            yield event("done", ended=True, llm_ms=0)
+            return
+        chunker = agent.SpeechChunks()
+        try:
+            async for delta in agent.stream_reply(body.market, [m.model_dump() for m in body.history], body.message):
+                if await request.is_disconnected():
+                    return
+                for chunk in chunker.feed(delta):
+                    yield event("speech", text=chunk)
+            final = chunker.finish()
+            if final:
+                yield event("speech", text=final)
+            yield event("done", ended=False, llm_ms=round((time.monotonic()-started)*1000))
+        except Exception:
+            log.exception("Language model stream failed")
+            yield event("error", message="Language model stream failed. Check the configured endpoint and model.")
+
+    return StreamingResponse(generate(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 @app.post("/api/transcribe")
 async def transcribe(request: Request):
